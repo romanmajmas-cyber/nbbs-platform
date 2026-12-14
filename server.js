@@ -22,7 +22,8 @@ const db = mysql.createPool({
   connectionLimit: 10,
   queueLimit: 0,
   timezone: '+00:00',
-  dateStrings: true
+  dateStrings: true,
+  allowPublicKeyRetrieval: true
 });
 
 const SEED_COURSES = [
