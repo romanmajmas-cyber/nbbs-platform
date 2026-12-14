@@ -176,7 +176,7 @@ async function initDb() {
       id INT AUTO_INCREMENT PRIMARY KEY,
       course_id INT NOT NULL,
       title TEXT NOT NULL,
-      detail TEXT DEFAULT '',
+      detail TEXT,
       due DATE,
       kind VARCHAR(50) NOT NULL DEFAULT 'written',
       position INT NOT NULL DEFAULT 0,
