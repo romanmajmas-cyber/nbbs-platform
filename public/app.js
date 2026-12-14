@@ -1,7 +1,7 @@
 const S = {
   token: localStorage.getItem('token') || '',
   user: null, data: null,
-  tab: 'overview', authMode: 'login', filter: 'open', err: '',
+  tab: 'overview', authMode: 'login', filter: 'open', err: '', info: '', resetToken: '',
   pending: {}, editMode: false,
   weekOffset: 0,
   scheduleMode: 'weeks',
@@ -286,8 +286,25 @@ function initCurrentWeekOffset() {
   S.weekOffset = idx >= 0 ? idx : 0;
 }
 
+function takeResetTokenFromUrl() {
+  const m = location.hash.match(/^#reset=([a-f0-9]{64})$/);
+  if (!m) return;
+  S.resetToken = m[1];
+  S.authMode = 'reset';
+  // убираем токен из адресной строки и истории
+  history.replaceState(null, '', location.pathname + location.search);
+}
+
+// ссылка из письма могла открыться во вкладке, где сайт уже открыт
+window.addEventListener('hashchange', () => {
+  takeResetTokenFromUrl();
+  if (S.resetToken) { S.err = ''; S.info = ''; renderAuth(); }
+});
+
 async function boot() {
   applyTheme();
+  takeResetTokenFromUrl();
+  if (S.resetToken) return renderAuth();
   if (!S.token) return renderAuth();
   try {
     const me = await api('/api/me');
@@ -305,12 +322,31 @@ async function boot() {
 function renderAuth() {
   S.user = null; S.data = null; S.editMode = false; S.planDraft = null;
   const m = S.authMode;
-  root.innerHTML = `
-    <div class="auth">
-      <div class="auth-card">
-        <button class="theme-toggle" data-act="theme">${themeIcon()}</button>
-        <div class="auth-brand">Платформа</div>
-        <div class="auth-sub">Управление заданиями</div>
+  let body;
+  if (m === 'forgot') {
+    body = `
+        <div class="auth-title">Восстановление пароля</div>
+        <p class="tiny auth-hint">Введите почту, с которой регистрировались. Мы пришлём ссылку для смены пароля.</p>
+        <form id="authForm" novalidate>
+          <label>Почта<input name="login" type="email" required autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="you@mail.com"></label>
+          <button class="btn" type="submit">Отправить ссылку</button>
+          <p class="ok">${esc(S.info)}</p>
+          <p class="err">${esc(S.err)}</p>
+        </form>
+        <p class="tiny auth-hint">Восстановить пароль по почте можно, только если при регистрации вы указали почту, а не логин.</p>
+        <button class="link-btn" data-act="auth-mode" data-mode="login" type="button">← Вернуться ко входу</button>`;
+  } else if (m === 'reset') {
+    body = `
+        <div class="auth-title">Новый пароль</div>
+        <form id="authForm" novalidate>
+          <label>Новый пароль<input name="password" type="password" required minlength="6" autocomplete="new-password"></label>
+          <label>Повторите пароль<input name="password2" type="password" required minlength="6" autocomplete="new-password"></label>
+          <button class="btn" type="submit">Сохранить пароль</button>
+          <p class="err">${esc(S.err)}</p>
+        </form>
+        <button class="link-btn" data-act="auth-mode" data-mode="forgot" type="button">Запросить новую ссылку</button>`;
+  } else {
+    body = `
         <div class="auth-tabs">
           <button data-act="auth-mode" data-mode="login" class="${m==='login'?'active':''}">Вход</button>
           <button data-act="auth-mode" data-mode="register" class="${m==='register'?'active':''}">Регистрация</button>
@@ -320,18 +356,44 @@ function renderAuth() {
           <label>Почта (или логин)<input name="login" required autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="you@mail.com"></label>
           <label>Пароль<input name="password" type="password" required minlength="6" autocomplete="${m==='login'?'current-password':'new-password'}"></label>
           <button class="btn" type="submit">${m==='login'?'Войти':'Создать аккаунт'}</button>
+          <p class="ok">${esc(S.info)}</p>
           <p class="err">${esc(S.err)}</p>
         </form>
+        ${m==='login' ? '<button class="link-btn" data-act="auth-mode" data-mode="forgot" type="button">Забыли пароль?</button>' : ''}`;
+  }
+  root.innerHTML = `
+    <div class="auth">
+      <div class="auth-card">
+        <button class="theme-toggle" data-act="theme">${themeIcon()}</button>
+        <div class="auth-brand">Платформа</div>
+        <div class="auth-sub">Управление заданиями</div>
+        ${body}
       </div>
     </div>`;
 }
 
 async function onAuthSubmit(e) {
   e.preventDefault();
-  S.err = '';
+  S.err = ''; S.info = '';
   const body = Object.fromEntries(new FormData(e.target).entries());
+  const btn = e.target.querySelector('button[type="submit"]');
+  if (btn) btn.disabled = true;
   try {
-    const res = await api(S.authMode === 'login' ? '/api/login' : '/api/register', 'POST', body);
+    if (S.authMode === 'forgot') {
+      const r = await api('/api/password/forgot', 'POST', { login: body.login });
+      S.info = r.message;
+      renderAuth();
+      return;
+    }
+    let res;
+    if (S.authMode === 'reset') {
+      if (body.password !== body.password2) throw new Error('Пароли не совпадают');
+      res = await api('/api/password/reset', 'POST', { token: S.resetToken, password: body.password });
+      S.resetToken = '';
+      S.authMode = 'login';
+    } else {
+      res = await api(S.authMode === 'login' ? '/api/login' : '/api/register', 'POST', body);
+    }
     S.token = res.token;
     localStorage.setItem('token', res.token);
     S.user = res.user;
@@ -925,7 +987,7 @@ document.addEventListener('click', async e => {
   if (act === 'toggle-edit-mode') { S.editMode = !S.editMode; renderTab(); return; }
   if (act === 'close-modal') { closeModal(); return; }
   if (act === 'dismiss-alerts') { S.alerts = []; renderTab(); return; }
-  if (act === 'auth-mode') { S.authMode = t.dataset.mode; S.err = ''; renderAuth(); return; }
+  if (act === 'auth-mode') { S.authMode = t.dataset.mode; S.err = ''; S.info = ''; renderAuth(); return; }
   if (act === 'tab') { S.tab = t.dataset.tab; S.editMode = false; renderTab(); return; }
   if (act === 'filter') { S.filter = t.dataset.f; renderTab(); return; }
   if (act === 'schedule-mode') { S.scheduleMode = t.dataset.mode; if (t.dataset.mode !== 'weeks') S.editMode = false; renderTab(); return; }

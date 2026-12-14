@@ -103,6 +103,11 @@ input[type="text"], input[type="password"], input[type="date"], input[type="numb
 .btn { display: inline-block; width: 100%; padding: 13px; border: 0; border-radius: 10px; background: var(--accent); color: var(--accent-on); font-weight: 500; font-size: 15px; cursor: pointer; margin-top: 6px; }
 .btn:active { opacity: .9; }
 .err { color: var(--warn); font-size: 13px; min-height: 18px; margin: 10px 0 0; }
+.ok { color: var(--accent); font-size: 13px; margin: 10px 0 0; }
+.ok:empty { display: none; }
+.auth-title { font-size: 17px; font-weight: 600; margin-bottom: 6px; }
+.auth-hint { margin: 0 0 14px; line-height: 1.45; }
+.link-btn { display: block; margin: 12px auto 0; background: none; border: 0; padding: 6px; color: var(--accent); font-size: 14px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 
 .top {
   position: sticky; top: 0; z-index: 20;

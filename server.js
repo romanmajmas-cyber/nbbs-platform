@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import nodemailer from 'nodemailer';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 3000;
@@ -11,6 +12,65 @@ const PORT = process.env.PORT || 3000;
 const ADMIN_LOGIN = (process.env.ADMIN_LOGIN || 'admin').trim().toLowerCase();
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '111111';
 const SESSION_DAYS = 90;
+
+// ---------- Восстановление пароля по почте ----------
+// SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, MAIL_FROM — почтовый ящик, с которого уходят письма.
+// APP_URL — адрес сайта для ссылки в письме, например https://nbbs1.apps.hostim.app
+const RESET_TTL_MIN = 60;
+const SMTP_PORT = Number(process.env.SMTP_PORT || 465);
+const mailer = process.env.SMTP_HOST
+  ? nodemailer.createTransport({
+      host: process.env.SMTP_HOST,
+      port: SMTP_PORT,
+      secure: SMTP_PORT === 465,
+      auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
+    })
+  : null;
+const MAIL_FROM = process.env.MAIL_FROM || process.env.SMTP_USER || '';
+const isEmail = s => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
+const sha256 = s => crypto.createHash('sha256').update(s).digest('hex');
+const escHtml = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const utcSql = d => d.toISOString().slice(0, 19).replace('T', ' ');
+
+function appUrl(req) {
+  if (process.env.APP_URL) return process.env.APP_URL.replace(/\/+$/, '');
+  console.warn('[reset] APP_URL не задан, ссылка строится из адреса запроса');
+  return `${req.protocol}://${req.get('host')}`;
+}
+
+// Простое ограничение частоты запросов (в памяти процесса)
+const hits = new Map();
+function tooMany(key, max, windowMs = 15 * 60000) {
+  const now = Date.now();
+  if (hits.size > 5000) hits.clear();
+  const arr = (hits.get(key) || []).filter(t => now - t < windowMs);
+  arr.push(now);
+  hits.set(key, arr);
+  return arr.length > max;
+}
+
+async function sendResetMail(user, link) {
+  const text =
+    `Здравствуйте, ${user.name}!\n\n` +
+    `Чтобы задать новый пароль, перейдите по ссылке (она действует ${RESET_TTL_MIN} минут и сработает один раз):\n${link}\n\n` +
+    'Если вы не запрашивали восстановление пароля, просто проигнорируйте это письмо — пароль останется прежним.';
+  if (!mailer) {
+    console.warn(`[reset] SMTP не настроен, письмо не отправлено. Ссылка для ${user.login}: ${link}`);
+    return;
+  }
+  await mailer.sendMail({
+    from: MAIL_FROM,
+    to: user.login,
+    subject: 'Восстановление пароля',
+    text,
+    html:
+      `<p>Здравствуйте, ${escHtml(user.name)}!</p>` +
+      `<p>Чтобы задать новый пароль, нажмите на кнопку. Ссылка действует ${RESET_TTL_MIN} минут и сработает один раз.</p>` +
+      `<p><a href="${escHtml(link)}" style="display:inline-block;padding:12px 20px;background:#3d6b57;color:#fff;border-radius:8px;text-decoration:none">Задать новый пароль</a></p>` +
+      `<p style="color:#777;font-size:13px">Если кнопка не работает, скопируйте ссылку в браузер:<br>${escHtml(link)}</p>` +
+      '<p style="color:#777;font-size:13px">Если вы не запрашивали восстановление пароля, просто проигнорируйте это письмо.</p>'
+  });
+}
 
 // Создаем пул подключений к MySQL.
 // На hostim.app достаточно одной переменной DATABASE_URL (mysql://user:pass@host:port/db),
@@ -192,6 +252,15 @@ async function initDb() {
       FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     )`,
+    `CREATE TABLE IF NOT EXISTS password_resets (
+      token_hash CHAR(64) PRIMARY KEY,
+      user_id INT NOT NULL,
+      expires_at DATETIME NOT NULL,
+      used_at DATETIME NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_reset_user (user_id),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    )`,
     `CREATE TABLE IF NOT EXISTS settings (
       \`key\` VARCHAR(255) PRIMARY KEY,
       value TEXT NOT NULL
@@ -347,6 +416,7 @@ async function initDb() {
 }
 
 const app = express();
+app.set('trust proxy', 1); // за прокси hostim: правильный IP клиента и https
 app.use(express.json({ limit: '100kb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -425,6 +495,58 @@ app.post('/api/login', async (req, res) => {
       return res.status(401).json({ error: 'Неверный логин или пароль' });
     }
     await issueSession(res, Number(u.id));
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Ошибка сервера' });
+  }
+});
+
+app.post('/api/password/forgot', async (req, res) => {
+  const generic = { ok: true, message: 'Если эта почта зарегистрирована, мы отправили на неё письмо со ссылкой для сброса пароля. Проверьте также папку «Спам».' };
+  try {
+    const login = String(req.body.login || '').trim().toLowerCase();
+    if (!isEmail(login)) return res.status(400).json({ error: 'Введите почту, с которой вы регистрировались' });
+    if (tooMany('ip:' + req.ip, 10) || tooMany('login:' + login, 3)) return res.json(generic);
+
+    const [rows] = await db.query('SELECT id, name, login FROM users WHERE login=?', [login]);
+    const user = rows[0];
+    if (!user) return res.json(generic); // не раскрываем, есть ли такой пользователь
+
+    const token = crypto.randomBytes(32).toString('hex');
+    await db.query('DELETE FROM password_resets WHERE user_id=? OR expires_at < UTC_TIMESTAMP()', [user.id]);
+    await db.query('INSERT INTO password_resets (token_hash, user_id, expires_at) VALUES (?,?,?)',
+      [sha256(token), user.id, utcSql(new Date(Date.now() + RESET_TTL_MIN * 60000))]);
+
+    await sendResetMail(user, `${appUrl(req)}/#reset=${token}`);
+    res.json(generic);
+  } catch (e) {
+    console.error('[reset] ошибка отправки письма:', e);
+    res.status(500).json({ error: 'Не удалось отправить письмо. Попробуйте позже.' });
+  }
+});
+
+app.post('/api/password/reset', async (req, res) => {
+  try {
+    const token = String(req.body.token || '');
+    const password = String(req.body.password || '');
+    const bad = 'Ссылка устарела или уже использована. Запросите новую.';
+    if (!/^[a-f0-9]{64}$/.test(token)) return res.status(400).json({ error: bad });
+    if (password.length < 6) return res.status(400).json({ error: 'Пароль от 6 символов' });
+    if (tooMany('reset-ip:' + req.ip, 20)) return res.status(429).json({ error: 'Слишком много попыток, попробуйте позже' });
+
+    const hash = sha256(token);
+    const [rows] = await db.query(
+      'SELECT user_id FROM password_resets WHERE token_hash=? AND used_at IS NULL AND expires_at > UTC_TIMESTAMP()', [hash]);
+    if (!rows.length) return res.status(400).json({ error: bad });
+
+    // помечаем ссылку использованной (одноразовая)
+    const [upd] = await db.query('UPDATE password_resets SET used_at=UTC_TIMESTAMP() WHERE token_hash=? AND used_at IS NULL', [hash]);
+    if (upd.affectedRows !== 1) return res.status(400).json({ error: bad });
+
+    const userId = Number(rows[0].user_id);
+    await db.query('UPDATE users SET pass=? WHERE id=?', [hashPw(password), userId]);
+    await db.query('DELETE FROM sessions WHERE user_id=?', [userId]); // выходим со всех устройств
+    await issueSession(res, userId);
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: 'Ошибка сервера' });
