@@ -12,19 +12,27 @@ const ADMIN_LOGIN = (process.env.ADMIN_LOGIN || 'admin').trim().toLowerCase();
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '111111';
 const SESSION_DAYS = 90;
 
-// Создаем пул подключений к MySQL
-const db = mysql.createPool({
-  host: process.env.MYSQL_HOST || process.env.DB_HOST || 'localhost',
-  user: process.env.MYSQL_USER || process.env.DB_USER || 'root',
-  password: process.env.MYSQL_PASSWORD || process.env.DB_PASSWORD || '',
-  database: process.env.MYSQL_DATABASE || process.env.DB_NAME || 'default',
+// Создаем пул подключений к MySQL.
+// На hostim.app достаточно одной переменной DATABASE_URL (mysql://user:pass@host:port/db),
+// иначе берутся отдельные MYSQL_* / DB_* переменные.
+const poolOptions = {
   waitForConnections: true,
   connectionLimit: 10,
   queueLimit: 0,
   timezone: '+00:00',
   dateStrings: true,
   allowPublicKeyRetrieval: true
-});
+};
+const db = process.env.DATABASE_URL
+  ? mysql.createPool({ uri: process.env.DATABASE_URL, ...poolOptions })
+  : mysql.createPool({
+      host: process.env.MYSQL_HOST || process.env.DB_HOST || 'localhost',
+      port: Number(process.env.MYSQL_PORT || process.env.DB_PORT || 3306),
+      user: process.env.MYSQL_USER || process.env.DB_USER || 'root',
+      password: process.env.MYSQL_PASSWORD || process.env.DB_PASSWORD || '',
+      database: process.env.MYSQL_DATABASE || process.env.DB_NAME || 'default',
+      ...poolOptions
+    });
 
 const SEED_COURSES = [
   [1, '1. Основы изучения Библии (Иона)', 0],

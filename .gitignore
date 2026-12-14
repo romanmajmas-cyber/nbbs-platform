@@ -3,3 +3,13 @@ data.db
 data.db-shm
 data.db-wal
 .vscode/backup/
+
+# локальные данные — никогда не отправлять на сервер
+*.db
+*.db-shm
+*.db-wal
+*.migrated
+backup/
+uploads/
+.env
+.DS_Store
